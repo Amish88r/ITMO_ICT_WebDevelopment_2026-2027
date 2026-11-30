@@ -1,0 +1,27 @@
+site_name: Лабораторная работа №3 — Ашур Амир
+site_description: REST API на Django REST Framework. Вариант 11 — биржа труда
+docs_dir: docs
+theme:
+  name: material
+  language: ru
+  palette:
+    primary: indigo
+  features:
+    - navigation.sections
+    - content.code.copy
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
+nav:
+  - Главная: index.md
+  - Практические работы:
+      - 3.1 Django ORM: practice_3_1.md
+      - 3.2 Django REST Framework: practice_3_2.md
+  - Лабораторная работа:
+      - Задание и модель данных: lab_model.md
+      - Сериализаторы и эндпоинты: lab_api.md
+      - Аналитические запросы: lab_analytics.md
+      - Запуск: lab_run.md
