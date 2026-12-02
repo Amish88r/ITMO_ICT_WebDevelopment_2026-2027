@@ -19,7 +19,15 @@ CREATE DATABASE labor_exchange;
 Параметры подключения берутся из переменных окружения. Значения по умолчанию:
 `DB_NAME=labor_exchange`, `DB_USER=postgres`, `DB_PASSWORD=postgres`, `DB_HOST=localhost`, `DB_PORT=5432`.
 
-Для быстрой проверки без PostgreSQL можно задать `DB_ENGINE=sqlite`.
+Для быстрой проверки без PostgreSQL можно задать `DB_ENGINE=sqlite`:
+
+```bash
+# macOS / Linux
+DB_ENGINE=sqlite python manage.py test exchange
+
+# Windows PowerShell
+$env:DB_ENGINE="sqlite"; python manage.py test exchange
+```
 
 ## 3. Миграции, тестовые данные, запуск
 
@@ -66,4 +74,5 @@ python manage.py runserver        # эндпоинты под /war/
 
 ```bash
 mkdocs serve -a 127.0.0.1:8001   # http://127.0.0.1:8001
+mkdocs build --strict            # проверка сборки без ошибок и предупреждений
 ```

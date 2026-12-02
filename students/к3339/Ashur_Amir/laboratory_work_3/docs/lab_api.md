@@ -12,9 +12,33 @@
 | POST | `/auth/token/logout/` | удаление токена |
 | GET | `/auth/users/me/` | данные текущего пользователя |
 
-```json
-POST /auth/token/login/  →  {"auth_token": "9944b09199c62bcf9418ad846dd0e4bbdfc6ee4b"}
-GET  /auth/users/me/     →  { "email": "", "id": 2, "username": "inspector"}
+```text
+POST /auth/token/login/  ->  {"auth_token": "9944b09199c62bcf9418ad846dd0e4bbdfc6ee4b"}
+GET  /auth/users/me/     ->  {"email": "", "id": 2, "username": "inspector"}
+```
+
+### Настройки DRF, Djoser и почты
+
+В `labor_exchange/labor_exchange/settings.py` настроены токенная и сессионная аутентификация, обязательная авторизация по умолчанию и консольный `EMAIL_BACKEND`:
+
+```python
+EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.TokenAuthentication",
+        "rest_framework.authentication.SessionAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
+    ],
+    "DEFAULT_PAGINATION_CLASS": None,
+}
+
+DJOSER = {
+    "USER_CREATE_PASSWORD_RETYPE": False,
+    "SERIALIZERS": {},
+}
 ```
 
 ## CRUD
@@ -47,6 +71,11 @@ GET  /auth/users/me/     →  { "email": "", "id": 2, "username": "inspector"}
 @transaction.atomic
 def complete(self, request, pk=None):
     enrollment = self.get_object()
+    if enrollment.status != CourseEnrollment.Status.ENROLLED:
+        return Response(
+            {'detail': f'Нельзя завершить курс со статусом «{enrollment.get_status_display()}».'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     course = enrollment.course
     enrollment.status = CourseEnrollment.Status.COMPLETED
     enrollment.received_rank = course.awarded_rank
@@ -57,6 +86,13 @@ def complete(self, request, pk=None):
         sp.save()
     return Response(CourseEnrollmentSerializer(enrollment).data)
 ```
+
+### Валидация и обработка ошибок
+
+- **Дубли уникальных записей (`HTTP 400`):** повторное добавление пары `(seeker, profession_id)` в `/api/seeker-professions/`, `(seeker, course)` в `/api/enrollments/` или второго резюме в `/api/resumes/` перехватывается в `validate()` сериализаторов и миксине `IntegrityErrorMixin`.
+- **Защищённые связи (`HTTP 409 Conflict`):** удаление профессии `DELETE /api/professions/<id>/`, используемой в курсах (`on_delete=PROTECT`), возвращает `409 Conflict` с пояснением вместо `ProtectedError (500)`.
+- **Валидация фильтров (`HTTP 400`):** параметры `?employer`, `?profession` и `?is_open` в `VacancyViewSet` проверяются перед передачей в ORM; фильтрация по M2M `professions` выполняется с `.distinct()`.
+- **Контроль переходов статусов (`HTTP 400`):** `POST /api/enrollments/<id>/complete/` доступен только для статуса `enrolled`; прямой перевод в `completed` через `PATCH /api/enrollments/<id>/` запрещён, чтобы разряд всегда заносился в `SeekerProfession`.
 
 ## Вложенные объекты
 

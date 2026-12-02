@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.utils import timezone
 
 from exchange.models import (Benefit, Course, CourseEnrollment, Education, Employer, JobSeeker, Profession,
                              Resume, SeekerProfession, Vacancy)
@@ -18,7 +19,7 @@ class Command(BaseCommand):
                       JobSeeker, Profession):
             model.objects.all().delete()
 
-        today = date.today()
+        today = timezone.localdate()
         d = lambda days: today - timedelta(days=days)  # noqa: E731
 
         P = {t: Profession.objects.create(title=t) for t in [

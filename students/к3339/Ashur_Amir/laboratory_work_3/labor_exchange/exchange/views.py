@@ -1,8 +1,11 @@
 from datetime import date
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.db.models.deletion import ProtectedError
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -17,12 +20,43 @@ from .serializers import (BenefitSerializer, CourseEnrollmentSerializer, CourseS
 
 # ======================= CRUD =======================
 
-class ProfessionViewSet(viewsets.ModelViewSet):
+class IntegrityErrorMixin:
+    """Преобразует ошибки уникальности БД в HTTP 400 вместо 500."""
+
+    def create(self, request, *args, **kwargs):
+        try:
+            return super().create(request, *args, **kwargs)
+        except IntegrityError:
+            return Response(
+                {'detail': 'Запись с такими уникальными данными уже существует.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    def update(self, request, *args, **kwargs):
+        try:
+            return super().update(request, *args, **kwargs)
+        except IntegrityError:
+            return Response(
+                {'detail': 'Запись с такими уникальными данными уже существует.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+
+class ProfessionViewSet(IntegrityErrorMixin, viewsets.ModelViewSet):
     queryset = Profession.objects.all()
     serializer_class = ProfessionSerializer
 
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {'detail': 'Нельзя удалить профессию, так как на неё ссылаются существующие курсы.'},
+                status=status.HTTP_409_CONFLICT,
+            )
 
-class JobSeekerViewSet(viewsets.ModelViewSet):
+
+class JobSeekerViewSet(IntegrityErrorMixin, viewsets.ModelViewSet):
     """Соискатели. GET /seekers/{id}/ — карточка со всеми вложенными объектами."""
     queryset = JobSeeker.objects.all()
 
@@ -44,12 +78,12 @@ class JobSeekerViewSet(viewsets.ModelViewSet):
         return Response(VacancySerializer(qs, many=True).data)
 
 
-class SeekerProfessionViewSet(viewsets.ModelViewSet):
+class SeekerProfessionViewSet(IntegrityErrorMixin, viewsets.ModelViewSet):
     queryset = SeekerProfession.objects.select_related('profession')
     serializer_class = SeekerProfessionSerializer
 
 
-class ResumeViewSet(viewsets.ModelViewSet):
+class ResumeViewSet(IntegrityErrorMixin, viewsets.ModelViewSet):
     queryset = Resume.objects.select_related('desired_profession')
     serializer_class = ResumeSerializer
 
@@ -76,11 +110,25 @@ class VacancyViewSet(viewsets.ModelViewSet):
         qs = Vacancy.objects.select_related('employer').prefetch_related('professions')
         params = self.request.query_params
         if 'is_open' in params:
-            qs = qs.filter(is_open=params['is_open'].lower() in ('1', 'true', 'yes'))
+            raw = params['is_open'].strip().lower()
+            if raw in ('1', 'true', 'yes'):
+                qs = qs.filter(is_open=True)
+            elif raw in ('0', 'false', 'no'):
+                qs = qs.filter(is_open=False)
+            else:
+                raise ValidationError({'is_open': 'Допустимые значения: true, false, 1, 0, yes, no.'})
         if 'employer' in params:
-            qs = qs.filter(employer_id=params['employer'])
+            try:
+                employer_id = int(params['employer'])
+            except ValueError:
+                raise ValidationError({'employer': 'Идентификатор работодателя должен быть целым числом.'})
+            qs = qs.filter(employer_id=employer_id)
         if 'profession' in params:
-            qs = qs.filter(professions=params['profession'])
+            try:
+                profession_id = int(params['profession'])
+            except ValueError:
+                raise ValidationError({'profession': 'Идентификатор профессии должен быть целым числом.'})
+            qs = qs.filter(professions=profession_id).distinct()
         return qs
 
     @action(detail=True, methods=['post'])
@@ -92,7 +140,7 @@ class VacancyViewSet(viewsets.ModelViewSet):
         serializer = VacancyCloseSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         vacancy.is_open = False
-        vacancy.closed_at = date.today()
+        vacancy.closed_at = timezone.localdate()
         vacancy.hired_seeker = serializer.validated_data.get('hired_seeker')
         vacancy.save()
         return Response(VacancySerializer(vacancy).data)
@@ -108,8 +156,8 @@ class CourseViewSet(viewsets.ModelViewSet):
     serializer_class = CourseSerializer
 
 
-class CourseEnrollmentViewSet(viewsets.ModelViewSet):
-    queryset = CourseEnrollment.objects.all()
+class CourseEnrollmentViewSet(IntegrityErrorMixin, viewsets.ModelViewSet):
+    queryset = CourseEnrollment.objects.select_related('seeker', 'course__profession')
     serializer_class = CourseEnrollmentSerializer
 
     @action(detail=True, methods=['post'])
@@ -118,8 +166,14 @@ class CourseEnrollmentViewSet(viewsets.ModelViewSet):
         """
         Соискатель окончил курс: статус «окончил», ему присваивается разряд курса,
         разряд записывается в его профессию (если профессии не было — она добавляется).
+        Переход разрешён только из статуса «Записан».
         """
         enrollment = self.get_object()
+        if enrollment.status != CourseEnrollment.Status.ENROLLED:
+            return Response(
+                {'detail': f'Нельзя завершить курс со статусом «{enrollment.get_status_display()}».'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         course = enrollment.course
         enrollment.status = CourseEnrollment.Status.COMPLETED
         enrollment.received_rank = course.awarded_rank
@@ -171,7 +225,7 @@ class ActiveBenefitsView(APIView):
     def get(self, request):
         on_date = request.query_params.get('date')
         try:
-            on_date = date.fromisoformat(on_date) if on_date else date.today()
+            on_date = date.fromisoformat(on_date) if on_date else timezone.localdate()
         except ValueError:
             return Response({'detail': 'Дата должна быть в формате YYYY-MM-DD.'},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -190,9 +244,11 @@ class HigherEducationVacanciesView(APIView):
             hi = int(request.query_params.get('max', 60000))
         except ValueError:
             return Response({'detail': 'min и max должны быть числами.'}, status=status.HTTP_400_BAD_REQUEST)
+        if lo > hi:
+            return Response({'detail': 'min не может быть больше max.'}, status=status.HTTP_400_BAD_REQUEST)
         qs, agg = analytics.higher_education_vacancies(lo, hi)
         return Response({'min_salary': lo, 'max_salary': hi, 'count': agg['count'],
-                         'avg_salary': round(agg['avg_salary'], 2) if agg['avg_salary'] else None,
+                         'avg_salary': round(agg['avg_salary'], 2) if agg['avg_salary'] is not None else None,
                          'vacancies': [_vacancy_short(v) for v in qs]})
 
 

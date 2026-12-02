@@ -41,8 +41,10 @@ def professions_without_vacancies():
 ## 2. Все возможные варианты вакансий для соискателей
 
 Вакансия подходит, если она открыта, образование соискателя не ниже требуемого и хотя бы одна его
-профессия входит в вакансию со стажем и разрядом не ниже требуемых. Условие собирается из `Q`-объектов
-по профессиям соискателя:
+профессия входит в вакансию со стажем и разрядом не ниже требуемых (если у соискателя разряд не указан,
+подходят только вакансии с `required_rank = NULL`). Для эндпоинта одного соискателя условие собирается
+из `Q`-объектов, а в `all_matching_vacancies()` открытые вакансии и профессии соискателей предзагружаются
+заранее (4 запроса к БД вместо N+1):
 
 ```python
 def matching_vacancies_q(seeker):
@@ -54,10 +56,15 @@ def matching_vacancies_q(seeker):
     by_profession = Q(pk__in=[])  # пустое условие: нет профессий — нет вакансий
     for sp in seeker.seeker_professions.all():
         cond = Q(professions=sp.profession_id, required_experience__lte=sp.experience_years)
-        cond &= Q(required_rank__isnull=True) | Q(required_rank__lte=sp.rank or 0)
+        if sp.rank is None:
+            cond &= Q(required_rank__isnull=True)
+        else:
+            cond &= Q(required_rank__isnull=True) | Q(required_rank__lte=sp.rank)
         by_profession |= cond
     return Q(is_open=True, required_education__lte=seeker.education) & by_profession
 ```
+
+Фрагмент ответа (показаны первые 2 соискателя):
 
 ```json
 [
@@ -99,13 +106,15 @@ def matching_vacancies_q(seeker):
 ```python
 def open_vacancies_with_days(today=None):
     """3. Количество дней с момента подачи для незакрытых вакансий (считается в СУБД)."""
-    today = today or date.today()
+    today = today or timezone.localdate()
     return (Vacancy.objects.filter(is_open=True)
             .annotate(days_open=ExpressionWrapper(Value(today, output_field=DateField()) - F('submitted_at'),
                                                   output_field=DurationField()))
             .select_related('employer')
             .order_by('submitted_at'))
 ```
+
+Фрагмент ответа (показаны первые 2 из 8 открытых вакансий):
 
 ```json
 [
@@ -135,10 +144,12 @@ def open_vacancies_with_days(today=None):
 ```python
 def active_benefits(on_date=None):
     """4. Пособия, которые выплачиваются на дату (по умолчанию — сегодня)."""
-    on_date = on_date or date.today()
+    on_date = on_date or timezone.localdate()
     qs = Benefit.objects.filter(start_date__lte=on_date, end_date__gte=on_date).select_related('seeker')
     return qs, qs.aggregate(count=Count('id'), total_amount=Sum('amount'))
 ```
+
+Фрагмент ответа (в массиве `benefits` показаны первые 2 из 3 активных пособий):
 
 ```json
 {
@@ -220,6 +231,8 @@ def open_vacancies_report():
     return employers, total
 ```
 
+Фрагмент ответа (показаны 2 из 4 работодателей и первые 2 вакансии АО «Балтийский завод»):
+
 ```json
 {
   "employers": [
@@ -261,15 +274,19 @@ def open_vacancies_report():
 
 ## Автотесты
 
-В `exchange/tests.py` 13 тестов: авторизация, Djoser, вложенные GET, CRUD вакансии, завершение курса,
-все 5 запросов и отчёт.
+В `exchange/tests.py` 24 теста: авторизация и выход по токену (Djoser), вложенные GET, CRUD и фильтры
+вакансий (включая невалидные query-параметры), закрытие вакансии и запрет повторного закрытия, завершение
+курса (проверка статусов `enrolled`/`dropped`/`completed`, добавление новой профессии и сохранение более
+высокого разряда), обработка дублей (`SeekerProfession`, `CourseEnrollment`, `Resume`), защита `PROTECT`
+при удалении профессии (`409 Conflict`), валидация дат и пустых профессий, крайний случай `required_rank=0`,
+все 5 аналитических запросов и отчёт.
 
-```
+```text
 $ python manage.py test exchange
-Found 13 test(s).
-.............
+Found 24 test(s).
+........................
 ----------------------------------------------------------------------
-Ran 13 tests
+Ran 24 tests
 
 OK
 ```

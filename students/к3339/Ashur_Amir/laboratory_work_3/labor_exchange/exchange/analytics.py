@@ -1,7 +1,6 @@
 """Аналитические запросы варианта 11 «Биржа труда»."""
-from datetime import date
-
 from django.db.models import Avg, Count, DateField, DurationField, ExpressionWrapper, F, Prefetch, Q, Sum, Value
+from django.utils import timezone
 
 from .models import Benefit, Education, Employer, JobSeeker, Profession, Vacancy
 
@@ -24,7 +23,10 @@ def matching_vacancies_q(seeker):
     by_profession = Q(pk__in=[])  # пустое условие: нет профессий — нет вакансий
     for sp in seeker.seeker_professions.all():
         cond = Q(professions=sp.profession_id, required_experience__lte=sp.experience_years)
-        cond &= Q(required_rank__isnull=True) | Q(required_rank__lte=sp.rank or 0)
+        if sp.rank is None:
+            cond &= Q(required_rank__isnull=True)
+        else:
+            cond &= Q(required_rank__isnull=True) | Q(required_rank__lte=sp.rank)
         by_profession |= cond
     return Q(is_open=True, required_education__lte=seeker.education) & by_profession
 
@@ -34,15 +36,36 @@ def matching_vacancies(seeker):
             .select_related('employer').prefetch_related('professions'))
 
 
+def _vacancy_matches_seeker(vacancy, seeker):
+    """Проверка соответствия предзагруженной открытой вакансии требованиям соискателя."""
+    if not vacancy.is_open or vacancy.required_education > seeker.education:
+        return False
+    vacancy_prof_ids = {p.id for p in vacancy.professions.all()}
+    for sp in seeker.seeker_professions.all():
+        if sp.profession_id not in vacancy_prof_ids:
+            continue
+        if vacancy.required_experience > sp.experience_years:
+            continue
+        if vacancy.required_rank is not None and (sp.rank is None or vacancy.required_rank > sp.rank):
+            continue
+        return True
+    return False
+
+
 def all_matching_vacancies():
-    """2. Все возможные варианты вакансий для соискателей."""
-    seekers = JobSeeker.objects.prefetch_related('seeker_professions')
-    return [(s, list(matching_vacancies(s))) for s in seekers]
+    """2. Все возможные варианты вакансий для соискателей (без N+1 запросов)."""
+    seekers = list(JobSeeker.objects.prefetch_related('seeker_professions'))
+    open_vacancies = list(
+        Vacancy.objects.filter(is_open=True)
+        .select_related('employer')
+        .prefetch_related('professions')
+    )
+    return [(s, [v for v in open_vacancies if _vacancy_matches_seeker(v, s)]) for s in seekers]
 
 
 def open_vacancies_with_days(today=None):
     """3. Количество дней с момента подачи для незакрытых вакансий (считается в СУБД)."""
-    today = today or date.today()
+    today = today or timezone.localdate()
     return (Vacancy.objects.filter(is_open=True)
             .annotate(days_open=ExpressionWrapper(Value(today, output_field=DateField()) - F('submitted_at'),
                                                   output_field=DurationField()))
@@ -52,7 +75,7 @@ def open_vacancies_with_days(today=None):
 
 def active_benefits(on_date=None):
     """4. Пособия, которые выплачиваются на дату (по умолчанию — сегодня)."""
-    on_date = on_date or date.today()
+    on_date = on_date or timezone.localdate()
     qs = Benefit.objects.filter(start_date__lte=on_date, end_date__gte=on_date).select_related('seeker')
     return qs, qs.aggregate(count=Count('id'), total_amount=Sum('amount'))
 

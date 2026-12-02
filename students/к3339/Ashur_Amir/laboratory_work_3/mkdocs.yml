@@ -8,6 +8,7 @@ theme:
     primary: indigo
   features:
     - navigation.sections
+    - navigation.top
     - content.code.copy
 markdown_extensions:
   - admonition
