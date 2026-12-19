@@ -1,28 +1,18 @@
-site_name: Лабораторная работа №3 — Ашур Амир
-site_description: REST API на Django REST Framework. Вариант 11 — биржа труда
-docs_dir: docs
+site_name: ЛР3 — Биржа труда (Вариант 11)
+site_description: Документация к лабораторной работе №3 и практическим работам 3.1 и 3.2 (Django, DRF, Djoser, PostgreSQL)
 theme:
   name: material
   language: ru
-  palette:
-    primary: indigo
   features:
     - navigation.sections
-    - navigation.top
     - content.code.copy
-markdown_extensions:
-  - admonition
-  - attr_list
-  - tables
-  - pymdownx.highlight
-  - pymdownx.superfences
+
 nav:
   - Главная: index.md
+  - Лабораторная работа 3:
+      - Модель данных: data_model.md
+      - Эндпоинты API и Djoser: endpoints.md
+      - Аналитические запросы: analytics.md
   - Практические работы:
-      - 3.1 Django ORM: practice_3_1.md
-      - 3.2 Django REST Framework: practice_3_2.md
-  - Лабораторная работа:
-      - Задание и модель данных: lab_model.md
-      - Сериализаторы и эндпоинты: lab_api.md
-      - Аналитические запросы: lab_analytics.md
-      - Запуск: lab_run.md
+      - Практическая работа 3.1: practice_3_1.md
+      - Практическая работа 3.2: practice_3_2.md

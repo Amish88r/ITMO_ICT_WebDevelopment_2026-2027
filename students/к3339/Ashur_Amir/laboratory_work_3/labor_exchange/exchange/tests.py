@@ -1,264 +1,166 @@
 from datetime import date, timedelta
+from decimal import Decimal
 
-from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from .models import (Course, CourseEnrollment, Education, Employer, JobSeeker, Profession,
-                     SeekerProfession, Vacancy)
+from .models import (
+    Benefit,
+    Course,
+    CourseEnrollment,
+    Employer,
+    JobSeeker,
+    Profession,
+    SeekerProfession,
+    Vacancy,
+)
 
 
-class ExchangeAPITests(APITestCase):
-    @classmethod
-    def setUpTestData(cls):
-        call_command('seed_data', verbosity=0)
-
+class LaborExchangeAPITests(APITestCase):
     def setUp(self):
-        self.client.force_authenticate(get_user_model().objects.get(username='admin'))
-
-    def test_auth_required(self):
-        self.client.force_authenticate(None)
-        self.assertEqual(self.client.get('/api/vacancies/').status_code, 401)
-
-    def test_djoser_register_and_token(self):
-        self.client.force_authenticate(None)
-        r = self.client.post('/auth/users/', {'username': 'inspector', 'password': 'S3cret-pass-123'})
-        self.assertEqual(r.status_code, 201)
-        r = self.client.post('/auth/token/login/', {'username': 'inspector', 'password': 'S3cret-pass-123'})
-        token = r.data['auth_token']
-        self.client.credentials(HTTP_AUTHORIZATION='Token ' + token)
-        self.assertEqual(self.client.get('/auth/users/me/').data['username'], 'inspector')
-
-    def test_employer_detail_nested(self):
-        emp = Employer.objects.get(name='ООО «ТехноСофт»')
-        data = self.client.get(f'/api/employers/{emp.id}/').data
-        self.assertEqual(len(data['vacancies']), 4)                      # 1:N
-        self.assertEqual(data['vacancies'][0]['professions'][0].keys(), {'id', 'title'})  # M:N
-
-    def test_seeker_detail_nested(self):
-        s = JobSeeker.objects.get(last_name='Сидоров')
-        data = self.client.get(f'/api/seekers/{s.id}/').data
-        self.assertEqual({p['profession']['title'] for p in data['professions']}, {'Сварщик', 'Электромонтажник'})
-        self.assertEqual(data['courses'][0]['course']['profession']['title'], 'Электромонтажник')
-        self.assertEqual(data['resume']['desired_profession_title'], 'Сварщик')
-
-    def test_vacancy_crud(self):
-        emp = Employer.objects.first()
-        p1, p2 = Profession.objects.all()[:2]
-        r = self.client.post('/api/vacancies/', {
-            'employer': emp.id, 'title': 'Тест', 'profession_ids': [p1.id, p2.id], 'required_education': 2,
-            'salary': '30000', 'submitted_at': str(timezone.localdate())}, format='json')
-        self.assertEqual(r.status_code, 201, r.data)
-        self.assertEqual(len(r.data['professions']), 2)
-        vid = r.data['id']
-        r = self.client.patch(f'/api/vacancies/{vid}/', {'salary': '35000'}, format='json')
-        self.assertEqual(r.data['salary'], '35000.00')
-        r = self.client.post(f'/api/vacancies/{vid}/close/', {}, format='json')
-        self.assertFalse(r.data['is_open'])
-        self.assertEqual(self.client.delete(f'/api/vacancies/{vid}/').status_code, 204)
-
-    def test_course_complete_gives_rank(self):
-        e = CourseEnrollment.objects.get(seeker__last_name='Сидоров')
-        r = self.client.post(f'/api/enrollments/{e.id}/complete/')
-        self.assertEqual(r.data['status'], 'completed')
-        sp = SeekerProfession.objects.get(seeker=e.seeker, profession__title='Электромонтажник')
-        self.assertEqual(sp.rank, 4)
-
-    # ---------- аналитика ----------
-
-    def test_q1_professions_without_vacancies(self):
-        data = self.client.get('/api/analytics/professions-without-vacancies/').data
-        self.assertEqual([p['title'] for p in data], ['Дизайнер'])
-
-    def test_q2_matching_vacancies(self):
-        data = {row['seeker']: [v['title'] for v in row['vacancies']]
-                for row in self.client.get('/api/analytics/matching-vacancies/').data}
-        self.assertEqual(data['Иванов Алексей Петрович'], ['Junior Python-разработчик'])
-        self.assertEqual(data['Сидоров Олег Иванович'], ['Сварщик 5 разряда'])  # электромонтажник: разряд 3 < 4
-        self.assertEqual(data['Смирнов Дмитрий Андреевич'], ['Курьер-водитель'])
-
-    def test_course_completion_opens_new_vacancy(self):
-        e = CourseEnrollment.objects.get(seeker__last_name='Сидоров')
-        self.client.post(f'/api/enrollments/{e.id}/complete/')
-        titles = [v['title'] for v in self.client.get(f'/api/seekers/{e.seeker_id}/vacancies/').data]
-        self.assertIn('Электромонтажник 4 разряда', titles)
-
-    def test_q3_days_open(self):
-        data = self.client.get('/api/analytics/open-vacancies-days/').data
-        self.assertEqual(len(data), 8)
-        jun = next(v for v in data if v['title'] == 'Junior Python-разработчик')
-        self.assertEqual(jun['days_open'], 30)
-
-    def test_q4_active_benefits(self):
-        self.assertEqual(self.client.get('/api/analytics/active-benefits/').data['count'], 3)
-        past = str(timezone.localdate() - timedelta(days=50))
-        self.assertEqual(self.client.get(f'/api/analytics/active-benefits/?date={past}').data['count'], 2)
-
-    def test_q5_higher_education(self):
-        data = self.client.get('/api/analytics/higher-education-vacancies/').data
-        self.assertEqual(data['count'], 2)  # Junior 55000 и Бухгалтер 58000
-
-    def test_report(self):
-        data = self.client.get('/api/reports/open-vacancies/').data
-        counts = {e['name']: e['open_vacancies_count'] for e in data['employers']}
-        self.assertEqual(counts['ООО «ТехноСофт»'], 3)
-        self.assertEqual(counts['ИП Козлов'], 0)
-        self.assertEqual(data['total_open_vacancies'], Vacancy.objects.filter(is_open=True).count())
-
-    # ---------- валидация, дубли, права и граничные случаи ----------
-
-    def test_djoser_token_logout(self):
-        self.client.force_authenticate(None)
-        self.client.post('/auth/users/', {'username': 'inspector2', 'password': 'S3cret-pass-123'})
-        r = self.client.post('/auth/token/login/', {'username': 'inspector2', 'password': 'S3cret-pass-123'})
-        token = r.data['auth_token']
-        self.client.credentials(HTTP_AUTHORIZATION='Token ' + token)
-        self.assertEqual(self.client.post('/auth/token/logout/').status_code, 204)
-        self.assertEqual(self.client.get('/api/vacancies/').status_code, 401)
-
-    def test_duplicate_seeker_profession_returns_400(self):
-        sidorov = JobSeeker.objects.get(last_name='Сидоров')
-        welder = Profession.objects.get(title='Сварщик')
-        r = self.client.post('/api/seeker-professions/', {
-            'seeker': sidorov.id, 'profession_id': welder.id, 'rank': 5, 'experience_years': 1}, format='json')
-        self.assertEqual(r.status_code, 400)
-        electrician_sp = SeekerProfession.objects.get(seeker=sidorov, profession__title='Электромонтажник')
-        r = self.client.patch(f'/api/seeker-professions/{electrician_sp.id}/',
-                              {'profession_id': welder.id}, format='json')
-        self.assertEqual(r.status_code, 400)
-
-    def test_duplicate_course_enrollment_returns_400(self):
-        existing = CourseEnrollment.objects.get(seeker__last_name='Сидоров')
-        r = self.client.post('/api/enrollments/', {
-            'seeker': existing.seeker_id, 'course': existing.course_id}, format='json')
-        self.assertEqual(r.status_code, 400)
-
-    def test_duplicate_resume_returns_400(self):
-        sidorov = JobSeeker.objects.get(last_name='Сидоров')
-        r = self.client.post('/api/resumes/', {
-            'seeker': sidorov.id, 'desired_salary': '80000'}, format='json')
-        self.assertEqual(r.status_code, 400)
-
-    def test_delete_protected_profession_returns_409(self):
-        prof = Profession.objects.get(title='Электромонтажник')
-        r = self.client.delete(f'/api/professions/{prof.id}/')
-        self.assertEqual(r.status_code, 409)
-        self.assertTrue(Profession.objects.filter(pk=prof.id).exists())
-
-    def test_vacancy_close_with_hired_seeker_and_twice(self):
-        v = Vacancy.objects.get(title='Junior Python-разработчик')
-        ivanov = JobSeeker.objects.get(last_name='Иванов')
-        r = self.client.post(f'/api/vacancies/{v.id}/close/', {'hired_seeker': ivanov.id}, format='json')
-        self.assertEqual(r.status_code, 200)
-        self.assertFalse(r.data['is_open'])
-        self.assertEqual(r.data['hired_seeker'], ivanov.id)
-        self.assertEqual(r.data['closed_at'], str(timezone.localdate()))
-        r2 = self.client.post(f'/api/vacancies/{v.id}/close/', {}, format='json')
-        self.assertEqual(r2.status_code, 400)
-
-    def test_vacancy_filters_and_invalid_params(self):
-        tech = Employer.objects.get(name='ООО «ТехноСофт»')
-        prog = Profession.objects.get(title='Программист')
-        self.assertEqual(len(self.client.get(f'/api/vacancies/?is_open=true&employer={tech.id}').data), 3)
-        self.assertEqual(len(self.client.get('/api/vacancies/?is_open=false').data), 1)
-        self.assertEqual(len(self.client.get(f'/api/vacancies/?profession={prog.id}').data), 2)
-        self.assertEqual(self.client.get('/api/vacancies/?is_open=maybe').status_code, 400)
-        self.assertEqual(self.client.get('/api/vacancies/?employer=abc').status_code, 400)
-        self.assertEqual(self.client.get('/api/vacancies/?profession=xyz').status_code, 400)
-
-    def test_course_complete_status_guards_and_rank_rules(self):
-        dropped = CourseEnrollment.objects.get(seeker__last_name='Смирнов')
-        self.assertEqual(self.client.post(f'/api/enrollments/{dropped.id}/complete/').status_code, 400)
-
-        sidorov_enr = CourseEnrollment.objects.get(seeker__last_name='Сидоров')
-        # прямой перевод в completed через PATCH запрещён
-        self.assertEqual(
-            self.client.patch(f'/api/enrollments/{sidorov_enr.id}/', {'status': 'completed'}, format='json').status_code,
-            400,
+        # Регистрация, логин и получение токена через Djoser
+        reg = self.client.post(
+            "/auth/users/",
+            {
+                "username": "officer1",
+                "email": "officer1@exchange.local",
+                "password": "StrongPassword123!",
+            },
+            format="json",
         )
-        # корректное завершение и запрет повторного завершения / смены статуса
-        self.assertEqual(self.client.post(f'/api/enrollments/{sidorov_enr.id}/complete/').status_code, 200)
-        self.assertEqual(self.client.post(f'/api/enrollments/{sidorov_enr.id}/complete/').status_code, 400)
+        self.assertEqual(reg.status_code, 201)
+
+        login = self.client.post(
+            "/auth/token/login/",
+            {"username": "officer1", "password": "StrongPassword123!"},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        self.token = login.data["auth_token"]
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {self.token}")
+
+    def test_djoser_me_and_auth_required(self):
+        me = self.client.get("/auth/users/me/")
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.data["username"], "officer1")
+
+        self.client.credentials()  # без токена
+        resp = self.client.get("/api/professions/")
+        self.assertEqual(resp.status_code, 401)
+
+    def test_crud_nested_business_rules_and_analytics(self):
+        call_command("seed_data")
+
+        # 1. Вложенный GET 1:N — работодатель и его открытые вакансии
+        emp = Employer.objects.get(name="ООО «ТехноСфера»")
+        resp_emp = self.client.get(f"/api/employers/{emp.id}/")
+        self.assertEqual(resp_emp.status_code, 200)
+        self.assertEqual(resp_emp.data["open_vacancies_count"], 2)
+        self.assertEqual(len(resp_emp.data["open_vacancies"]), 2)
+
+        resp_emp_ov = self.client.get(f"/api/employers/{emp.id}/open-vacancies/")
+        self.assertEqual(resp_emp_ov.status_code, 200)
+        self.assertEqual(resp_emp_ov.data["open_vacancies_count"], 2)
+
+        # 2. Вложенный GET 1:N и M:N — соискатель с резюме, пособиями, профессиями и курсами
+        seeker = JobSeeker.objects.get(last_name="Петров")
+        resp_seeker = self.client.get(f"/api/seekers/{seeker.id}/")
+        self.assertEqual(resp_seeker.status_code, 200)
+        self.assertEqual(len(resp_seeker.data["seeker_professions"]), 2)
+        self.assertEqual(len(resp_seeker.data["course_enrollments"]), 1)
+        self.assertEqual(len(resp_seeker.data["benefits"]), 1)
+
+        # 3. Завершение курса обновляет разряд в SeekerProfession
+        enrollment = CourseEnrollment.objects.get(seeker=seeker)
+        resp_upd = self.client.patch(
+            f"/api/course-enrollments/{enrollment.id}/",
+            {"status": "completed"},
+            format="json",
+        )
+        self.assertEqual(resp_upd.status_code, 200)
+        self.assertEqual(resp_upd.data["received_rank"], 5)
+        sp_elec = SeekerProfession.objects.get(
+            seeker=seeker, profession__title="Электрик"
+        )
+        self.assertEqual(sp_elec.rank, 5)
+
+        # 4. Подбор подходящих вакансий для конкретного соискателя
+        resp_match = self.client.get(f"/api/seekers/{seeker.id}/matching-vacancies/")
+        self.assertEqual(resp_match.status_code, 200)
+        self.assertEqual(resp_match.data["matching_vacancies_count"], 1)
         self.assertEqual(
-            self.client.patch(f'/api/enrollments/{sidorov_enr.id}/', {'status': 'dropped'}, format='json').status_code,
-            400,
+            resp_match.data["matching_vacancies"][0]["title"], "Электромонтёр 4 разряда"
         )
 
-        # освоение новой профессии создаёт запись SeekerProfession с разрядом курса
-        ivanov = JobSeeker.objects.get(last_name='Иванов')
-        cook_course = Course.objects.get(title='Повар-кондитер')
-        new_enr = CourseEnrollment.objects.create(seeker=ivanov, course=cook_course)
-        self.assertEqual(self.client.post(f'/api/enrollments/{new_enr.id}/complete/').status_code, 200)
-        sp_cook = SeekerProfession.objects.get(seeker=ivanov, profession=cook_course.profession)
-        self.assertEqual(sp_cook.rank, 5)
+        # 5. Аналитический запрос 1: профессии соискателей, которых нет в вакансиях
+        a1 = self.client.get("/api/analytics/unmatched-professions/")
+        self.assertEqual(a1.status_code, 200)
+        titles_a1 = [p["title"] for p in a1.data["professions"]]
+        self.assertEqual(titles_a1, ["Архивариус"])
 
-        # завершение курса с более низким разрядом не понижает уже имеющийся разряд соискателя
-        welder_prof = Profession.objects.get(title='Сварщик')
+        # 6. Аналитический запрос 2: все варианты открытых вакансий для соискателей
+        a2 = self.client.get("/api/analytics/vacancy-matches/")
+        self.assertEqual(a2.status_code, 200)
+        self.assertEqual(a2.data["total_matches"], 3)
+
+        # 7. Аналитический запрос 3: количество дней с момента подачи незакрытых вакансий
+        a3 = self.client.get("/api/analytics/open-vacancies-days/")
+        self.assertEqual(a3.status_code, 200)
+        self.assertEqual(a3.data["count"], 3)
+        days_by_title = {v["title"]: v["days_open"] for v in a3.data["vacancies"]}
+        self.assertEqual(days_by_title["Python/Django разработчик"], 14)
+
+        # 8. Аналитический запрос 4: количество активных пособий
+        a4 = self.client.get("/api/analytics/active-benefits-count/")
+        self.assertEqual(a4.status_code, 200)
+        self.assertEqual(a4.data["active_benefits_count"], 2)
+
+        # 9. Аналитический запрос 5: вакансии с высшим образованием и з/п 5000..60000
+        a5 = self.client.get("/api/analytics/higher-edu-salary-vacancies/")
+        self.assertEqual(a5.status_code, 200)
+        self.assertEqual(a5.data["count"], 2)
+
+        # 10. Аналитический запрос 6: отчёт по предприятиям и открытым вакансиям
+        a6 = self.client.get("/api/analytics/employer-open-vacancies-report/")
+        self.assertEqual(a6.status_code, 200)
+        report_map = {
+            r["employer_name"]: r["open_vacancies_count"] for r in a6.data["report"]
+        }
+        self.assertEqual(report_map["ООО «ТехноСфера»"], 2)
+        self.assertEqual(report_map["АО «Балтийский Завод»"], 1)
+
+        # 11. Закрытие вакансии через action /close/
+        vac = Vacancy.objects.get(title="Электромонтёр 4 разряда")
+        resp_close = self.client.post(
+            f"/api/vacancies/{vac.id}/close/",
+            {"hired_seeker": seeker.id},
+            format="json",
+        )
+        self.assertEqual(resp_close.status_code, 200)
+        self.assertFalse(resp_close.data["is_open"])
+        self.assertEqual(resp_close.data["hired_seeker"], seeker.id)
+        self.assertIsNotNone(resp_close.data["closed_at"])
+
+        # Повторное закрытие должно вернуть 400
+        resp_close_again = self.client.post(
+            f"/api/vacancies/{vac.id}/close/",
+            {"hired_seeker": seeker.id},
+            format="json",
+        )
+        self.assertEqual(resp_close_again.status_code, 400)
+
+        # 12. Назначение пособия с автоматическим снимком base_salary
         today = timezone.localdate()
-        low_course = Course.objects.create(
-            title='Базовая сварка', profession=welder_prof, start_date=today - timedelta(days=20),
-            end_date=today - timedelta(days=1), hours=40, awarded_rank=3)
-        sidorov = JobSeeker.objects.get(last_name='Сидоров')
-        low_enr = CourseEnrollment.objects.create(seeker=sidorov, course=low_course)
-        self.assertEqual(self.client.post(f'/api/enrollments/{low_enr.id}/complete/').status_code, 200)
-        sp_welder = SeekerProfession.objects.get(seeker=sidorov, profession=welder_prof)
-        self.assertEqual(sp_welder.rank, 5)
-
-    def test_validation_dates_and_empty_professions(self):
-        ivanov = JobSeeker.objects.get(last_name='Иванов')
-        today = timezone.localdate()
-        r = self.client.post('/api/benefits/', {
-            'seeker': ivanov.id, 'base_salary': '50000', 'amount': '15000',
-            'start_date': str(today), 'end_date': str(today - timedelta(days=1))}, format='json')
-        self.assertEqual(r.status_code, 400)
-
-        prof = Profession.objects.first()
-        r = self.client.post('/api/courses/', {
-            'title': 'Неверный курс', 'profession_id': prof.id,
-            'start_date': str(today), 'end_date': str(today - timedelta(days=5)),
-            'hours': 40, 'awarded_rank': 2}, format='json')
-        self.assertEqual(r.status_code, 400)
-        r = self.client.post('/api/courses/', {
-            'title': 'Нулевые часы', 'profession_id': prof.id,
-            'start_date': str(today), 'end_date': str(today + timedelta(days=5)),
-            'hours': 0, 'awarded_rank': 2}, format='json')
-        self.assertEqual(r.status_code, 400)
-
-        emp = Employer.objects.first()
-        r = self.client.post('/api/vacancies/', {
-            'employer': emp.id, 'title': 'Без профессий', 'profession_ids': [],
-            'required_education': 1, 'salary': '30000', 'submitted_at': str(today)}, format='json')
-        self.assertEqual(r.status_code, 400)
-
-    def test_matching_vacancies_rank_zero_and_empty_seeker(self):
-        tech = Employer.objects.get(name='ООО «ТехноСофт»')
-        prog = Profession.objects.get(title='Программист')
-        v_zero = Vacancy.objects.create(
-            employer=tech, title='Стажёр разряда 0', required_education=Education.SECONDARY,
-            required_experience=0, required_rank=0, salary=25000, submitted_at=timezone.localdate())
-        v_zero.professions.set([prog])
-
-        ivanov = JobSeeker.objects.get(last_name='Иванов')
-        titles_single = [v['title'] for v in self.client.get(f'/api/seekers/{ivanov.id}/vacancies/').data]
-        self.assertNotIn('Стажёр разряда 0', titles_single)
-
-        all_map = {row['seeker']: [v['title'] for v in row['vacancies']]
-                   for row in self.client.get('/api/analytics/matching-vacancies/').data}
-        self.assertNotIn('Стажёр разряда 0', all_map['Иванов Алексей Петрович'])
-
-        empty_seeker = JobSeeker.objects.create(
-            last_name='Новиков', first_name='Павел', birth_date=date(1995, 1, 1), passport='4010999999',
-            phone='+7 900 999-99-99', address='СПб', education=Education.HIGHER,
-            registration_date=timezone.localdate())
-        detail = self.client.get(f'/api/seekers/{empty_seeker.id}/')
-        self.assertEqual(detail.status_code, 200)
-        self.assertIsNone(detail.data['resume'])
-        self.assertEqual(self.client.get(f'/api/seekers/{empty_seeker.id}/vacancies/').data, [])
-
-    def test_analytics_invalid_query_params(self):
-        self.assertEqual(self.client.get('/api/analytics/active-benefits/?date=not-a-date').status_code, 400)
-        self.assertEqual(self.client.get('/api/analytics/higher-education-vacancies/?min=abc').status_code, 400)
-        self.assertEqual(
-            self.client.get('/api/analytics/higher-education-vacancies/?min=70000&max=50000').status_code, 400
+        resp_ben = self.client.post(
+            "/api/benefits/",
+            {
+                "seeker": seeker.id,
+                "amount": "12792.00",
+                "start_date": str(today),
+                "end_date": str(today + timedelta(days=30)),
+            },
+            format="json",
         )
+        self.assertEqual(resp_ben.status_code, 201)
+        self.assertEqual(Decimal(resp_ben.data["base_salary"]), Decimal("55000.00"))

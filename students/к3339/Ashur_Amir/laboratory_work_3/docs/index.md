@@ -1,56 +1,76 @@
-# Лабораторная работа №3. REST API на Django REST Framework
+# Лабораторная работа №3 — Реализация серверной части приложения (Вариант 11 «Биржа труда»)
 
-**Студент:** Ашур Амир Куссаевич  
-**Поток:** WEB 2.1  
-**Группа:** К3339  
-**Вариант:** 11 — «Биржа труда»
+**Цель работы:** овладеть практическими навыками реализации REST API средствами Django, Django REST Framework (DRF), Djoser и СУБД PostgreSQL, а также подготовить документацию средствами MkDocs.
 
-## Цель работы
+## Стек технологий
 
-Овладеть практическими навыками и умениями реализации web-сервисов средствами Django REST Framework:
-проектирование модели данных в Django ORM, сериализаторы, CRUD-операции, вложенные объекты,
-аналитические запросы с агрегацией, аутентификация через Djoser.
+- **Python 3.11+**, **Django 5**
+- **Django REST Framework (DRF)** — сериализация, CRUD, вложенные представления, аналитика
+- **Djoser + TokenAuthentication** — регистрация, вход/выход по токенам, просмотр текущего пользователя
+- **PostgreSQL** (через `psycopg2-binary`, с готовым `docker-compose.yml`)
+- **MkDocs + Material** — документация проекта
 
-## Используемые технологии
+## Структура проекта
 
-| Компонент | Версия |
-|---|---|
-| Python | 3.11+ |
-| Django | 5.2+ |
-| Django REST Framework | 3.15+ |
-| Djoser | 2.3 |
-| СУБД | PostgreSQL 16 |
-| Отчёт | MkDocs + Material |
-
-## Структура репозитория
-
-```
+```text
 laboratory_work_3/
-├── practice/
-│   ├── practice_3_1/                # практика 3.1: ORM-запросы (модели автовладельцев из ЛР2)
-│   └── warriors_project/            # практика 3.2: DRF, воины и профессии
-├── labor_exchange/                  # лабораторная работа (вариант 11)
-│   ├── labor_exchange/              # настройки проекта
-│   └── exchange/                    # приложение: модели, сериализаторы, представления, аналитика
-│       ├── analytics.py             # аналитические запросы варианта
-│       ├── management/commands/seed_data.py
-│       └── tests.py                 # автотесты API
-├── docs/                            # исходники отчёта
-├── Описание_предметной_области_вариант_11.pdf
-├── mkdocs.yml
-└── requirements.txt
+├── labor_exchange/        # Основной проект ЛР3 (Вариант 11 — Биржа труда)
+│   ├── labor_exchange/    # settings.py, urls.py, wsgi.py
+│   └── exchange/          # models.py, serializers.py, views.py, urls.py, tests.py, seed_data
+├── practice_3_1/          # Практическая работа 3.1 (Автовладельцы, ORM-запросы)
+├── practice_3_2/          # Практическая работа 3.2 (Warriors DRF API)
+├── docs/                  # Исходники документации MkDocs
+├── mkdocs.yml             # Конфигурация MkDocs
+├── docker-compose.yml     # Контейнер PostgreSQL 16
+├── requirements.txt       # Зависимости Python
+└── .gitignore
 ```
 
-## Что реализовано
+## Быстрый запуск ЛР3
 
-- практическая работа 3.1 — создание объектов, фильтрация через `related_name`, агрегация и аннотация;
-- практическая работа 3.2 — эндпоинты скиллов (APIView) и CRUD воинов (generic-представления);
-- API биржи труда на PostgreSQL:
-    - модель данных из 10 таблиц, согласованная с преподавателем;
-    - сериализаторы и полный CRUD для всех сущностей (`ModelViewSet` + `DefaultRouter`);
-    - вложенные GET: работодатель → вакансии (1:N) → профессии (M:N); карточка соискателя с
-      профессиями, курсами, пособиями и резюме;
-    - бизнес-действия: закрытие вакансии, подбор вакансий соискателю, завершение курса с присвоением разряда;
-    - 5 аналитических запросов варианта и отчёт по открытым вакансиям;
-    - регистрация и авторизация по токену через Djoser;
-    - 24 автотеста (`python manage.py test exchange`).
+### 1. Установка зависимостей
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 2. Запуск PostgreSQL
+
+Через Docker Compose:
+
+```bash
+docker compose up -d
+```
+
+Или укажите свои параметры подключения через переменные окружения: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`.
+
+> Для локального теста без поднятого PostgreSQL можно добавить `USE_SQLITE=1` перед командой `python manage.py ...`.
+
+### 3. Миграции, загрузка демо-данных и запуск сервера
+
+```bash
+cd labor_exchange
+python manage.py migrate
+python manage.py seed_data
+python manage.py runserver
+```
+
+Команда `seed_data` создаёт тестового сотрудника (`staff_demo` / `StaffPassword123!`), профессии, соискателей, резюме, работодателей, вакансии, пособия и курсы переподготовки.
+
+### 4. Запуск тестов и документации
+
+```bash
+# Тесты ЛР3
+USE_SQLITE=1 python labor_exchange/manage.py test exchange
+
+# Тесты практики 3.2
+python practice_3_2/manage.py test warriors_app
+
+# Скрипт практики 3.1
+python practice_3_1/queries.py
+
+# Локальный просмотр документации MkDocs
+mkdocs serve
+```

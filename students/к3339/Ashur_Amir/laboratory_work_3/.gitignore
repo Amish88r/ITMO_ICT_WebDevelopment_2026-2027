@@ -1,9 +1,31 @@
+# Python
 __pycache__/
-*.pyc
-venv/
+*.py[cod]
+*$py.class
+*.so
+.Python
 .venv/
+venv/
+env/
+ENV/
+
+# Django
+*.log
+local_settings.py
 db.sqlite3
-site/
+db.sqlite3-journal
+media/
+staticfiles/
+
+# Environment
 .env
+.env.local
+
+# MkDocs build output
+site/
+
+# IDEs & OS
 .idea/
 .vscode/
+.DS_Store
+Thumbs.db
