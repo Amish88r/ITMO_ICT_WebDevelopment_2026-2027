@@ -1,0 +1,18 @@
+site_name: ЛР4 — Клиентская часть «Биржа труда» (Вариант 11)
+site_description: Документация к лабораторной работе №4 и практическим работам 4.2 и 4.3 (Vue 3, Vuetify 3, Vue Router, Axios, CORS)
+theme:
+  name: material
+  language: ru
+  features:
+    - navigation.sections
+    - content.code.copy
+
+nav:
+  - Главная: index.md
+  - Лабораторная работа 4:
+      - Авторизация и маршрутизация: auth_and_routing.md
+      - Интерфейсы предметной области: interfaces.md
+      - Аналитика и отчётность: analytics.md
+  - Практические работы:
+      - Практическая работа 4.2 (Vue.js): practice_4_2.md
+      - Практическая работа 4.3 (CORS): practice_4_3.md
